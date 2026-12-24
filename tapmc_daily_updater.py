@@ -32,6 +32,15 @@ def fetch_tapmc_veg_prices(target_date: datetime.date) -> dict:
     resp_get = session.get(TARGET_URL, headers=headers, timeout=30)
     resp_get.raise_for_status()
     soup = BeautifulSoup(resp_get.text, "html.parser")
+        print("=== INPUT 欄位 ===")
+    for inp in soup.find_all("input"):
+        if inp.get("name") and not inp.get("name").startswith("__"):
+            print(inp.get("name"), "| type:", inp.get("type"), "| val:", inp.get("value"))
+    print("=== SELECT 下拉選單 ===")
+    for sel in soup.find_all("select"):
+        opts = [(o.get("value"), o.get_text(strip=True)) for o in sel.find_all("option")[:5]]
+        print(sel.get("name"), "| options:", opts)
+
 
     def get_val(name):
         el = soup.find("input", {"name": name})
