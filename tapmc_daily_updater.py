@@ -23,7 +23,10 @@ def get_roc_date_str(dt: datetime.date) -> str:
 
 def fetch_tapmc_veg_prices(target_date: datetime.date) -> dict:
     """向北農網站查詢當日蔬菜拍賣均價，休市或無資料回傳空 dict"""
-    roc_date = get_roc_date_str(target_date)
+    roc_year = str(target_date.year - 1911)
+    month = f"{target_date.month:02d}"
+    day = f"{target_date.day:02d}"
+
     session = requests.Session()
     headers = {
         "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"
@@ -32,15 +35,6 @@ def fetch_tapmc_veg_prices(target_date: datetime.date) -> dict:
     resp_get = session.get(TARGET_URL, headers=headers, timeout=30)
     resp_get.raise_for_status()
     soup = BeautifulSoup(resp_get.text, "html.parser")
-    print("=== INPUT 欄位 ===")
-    for inp in soup.find_all("input"):
-        if inp.get("name") and not inp.get("name").startswith("__"):
-            print(inp.get("name"), "| type:", inp.get("type"), "| val:", inp.get("value"))
-    print("=== SELECT 下拉選單 ===")
-    for sel in soup.find_all("select"):
-        opts = [(o.get("value"), o.get_text(strip=True)) for o in sel.find_all("option")[:5]]
-        print(sel.get("name"), "| options:", opts)
-
 
     def get_val(name):
         el = soup.find("input", {"name": name})
@@ -50,14 +44,18 @@ def fetch_tapmc_veg_prices(target_date: datetime.date) -> dict:
         "__VIEWSTATE": get_val("__VIEWSTATE"),
         "__VIEWSTATEGENERATOR": get_val("__VIEWSTATEGENERATOR"),
         "__EVENTVALIDATION": get_val("__EVENTVALIDATION"),
-        "ctl00$ContentPlaceHolder1$txtSDate": roc_date,
-        "ctl00$ContentPlaceHolder1$txtEDate": roc_date,
-        "ctl00$ContentPlaceHolder1$ddlType": "V",       # 蔬菜
-        "ctl00$ContentPlaceHolder1$ddlMarket": "",      # 全部市場
-        "ctl00$ContentPlaceHolder1$ddlUnit": "",        # 全部運銷單位
-        "ctl00$ContentPlaceHolder1$txtSupplyNo": "",    # 供應代號空白
-        "ctl00$ContentPlaceHolder1$txtProductNo": "",   # 品名代號空白
-        "ctl00$ContentPlaceHolder1$btnSearch": "查詢",
+        "ddl_year_s": roc_year,
+        "ddl_mon_s": month,
+        "ddl_day_s": day,
+        "ddl_year_e": roc_year,
+        "ddl_mon_e": month,
+        "ddl_day_e": day,
+        "ddl_goods_code": "V",   # 蔬菜
+        "ddl_market": "%",       # 全部市場
+        "ddl_unit": "%",         # 全部運銷單位
+        "txt_supply_no": "",     # 供應代號空白
+        "txt_goods_no": "",      # 品名代號空白
+        "btn_submit": "查詢",
     }
 
     resp_post = session.post(TARGET_URL, data=payload, headers=headers, timeout=30)
@@ -65,11 +63,19 @@ def fetch_tapmc_veg_prices(target_date: datetime.date) -> dict:
     soup_res = BeautifulSoup(resp_post.text, "html.parser")
 
     prices = {}
-    table = soup_res.find("table", {"id": lambda x: x and "GridView" in x})
-    if not table:
+    # 找出包含「品名代號」或「平均價」的資料表格
+    target_table = None
+    for table in soup_res.find_all("table"):
+        text = table.get_text()
+        if "品名代號" in text and "平均價" in text:
+            target_table = table
+            break
+
+    if not target_table:
+        print("找不到查詢結果表格，可能當日休市或無資料。")
         return prices
 
-    for tr in table.find_all("tr")[1:]:
+    for tr in target_table.find_all("tr")[1:]:
         tds = [td.get_text(strip=True) for td in tr.find_all("td")]
         if len(tds) >= 4:
             code = tds[0].strip()
