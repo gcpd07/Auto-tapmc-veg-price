@@ -4,21 +4,19 @@ import requests
 from bs4 import BeautifulSoup
 import openpyxl
 from openpyxl.chart import LineChart, Reference
+from openpyxl.chart.label import DataLabelList
 from openpyxl.utils import get_column_letter
 
 EXCEL_PATH = "蔬菜品項清單_北農拍賣均價.xlsx"
 TARGET_URL = "https://www.tapmc.com.tw/tapmc10/EU_search.aspx?Q=1"
 
-LINE_CHANNEL_ACCESS_TOKEN = "".join((os.environ.get("LINE_CHANNEL_ACCESS_TOKEN") or "").split())
+LINE_CHANNEL_ACCESS_TOKEN = "".join(
+    (os.environ.get("LINE_CHANNEL_ACCESS_TOKEN") or "").split()
+)
 EXCEL_DOWNLOAD_URL = os.environ.get(
     "EXCEL_DOWNLOAD_URL",
     "https://raw.githubusercontent.com/gcpd07/Auto-tapmc-veg-price/main/蔬菜品項清單_北農拍賣均價.xlsx",
 )
-
-
-def get_roc_date_str(dt: datetime.date) -> str:
-    """轉換為北農網站使用的民國年格式 YYY/MM/DD"""
-    return f"{dt.year - 1911}/{dt.month:02d}/{dt.day:02d}"
 
 
 def fetch_tapmc_veg_prices(target_date: datetime.date) -> dict:
@@ -63,7 +61,6 @@ def fetch_tapmc_veg_prices(target_date: datetime.date) -> dict:
     soup_res = BeautifulSoup(resp_post.text, "html.parser")
 
     prices = {}
-    # 找出包含「品名代號」或「平均價」的資料表格
     target_table = None
     for table in soup_res.find_all("table"):
         text = table.get_text()
@@ -89,7 +86,7 @@ def fetch_tapmc_veg_prices(target_date: datetime.date) -> dict:
 
 
 def update_excel(target_date: datetime.date, price_map: dict) -> int:
-    """將當日均價填入第一分頁右側新欄位，並動態更新第二分頁折線圖範圍"""
+    """將當日均價填入第一分頁右側新欄位，並動態更新第二分頁折線圖"""
     wb = openpyxl.load_workbook(EXCEL_PATH)
     ws1 = wb["蔬菜品項及價格"]
 
@@ -146,12 +143,14 @@ def update_excel(target_date: datetime.date, price_map: dict) -> int:
 
     last_data_row = 7 + len(date_cols)
 
+    # 重建折線圖（無標題、無日期軸標籤、無右側圖例、單色趨勢線＋每點金額）
     ws2._charts.clear()
     chart = LineChart()
-    chart.title = "北農拍賣均價走勢圖"
-    chart.style = 10
+    chart.title = None
+    chart.legend = None
+    chart.varyColors = False
     chart.y_axis.title = "平均價 (元/公斤)"
-    chart.x_axis.title = "日期"
+    chart.x_axis.title = None
     chart.y_axis.delete = False
     chart.x_axis.delete = False
     chart.width = 22
@@ -161,6 +160,21 @@ def update_excel(target_date: datetime.date, price_map: dict) -> int:
     cats = Reference(ws2, min_col=1, min_row=8, max_row=last_data_row)
     chart.add_data(data, titles_from_data=True)
     chart.set_categories(cats)
+
+    series = chart.series[0]
+    series.graphicalProperties.line.solidFill = "1F77B4"
+    series.graphicalProperties.line.width = 28000
+    series.marker.symbol = "circle"
+    series.marker.size = 6
+    series.marker.graphicalProperties.solidFill = "1F77B4"
+    series.marker.graphicalProperties.line.solidFill = "1F77B4"
+
+    series.dLbls = DataLabelList()
+    series.dLbls.showVal = True
+    series.dLbls.showCatName = False
+    series.dLbls.showSerName = False
+    series.dLbls.showLegendKey = False
+
     ws2.add_chart(chart, "D3")
 
     wb.save(EXCEL_PATH)
@@ -193,7 +207,12 @@ def main():
 
     price_map = fetch_tapmc_veg_prices(today)
     if not price_map:
-        print("當日無拍賣資料（可能為休市日），略過更新與推播。")
+        print("當日無拍賣資料（可能為休市日），發送無資料通知。")
+        msg = (
+            f"【北農拍賣均價每日更新】{today}\n"
+            f"今日無拍賣均價。"
+        )
+        push_to_all_followers(msg)
         return
 
     updated_count = update_excel(today, price_map)
