@@ -1,0 +1,37 @@
+name: Daily TAPMC Veg Price Updater
+
+on:
+  schedule:
+    - cron: '0 5 * * *' # 台灣時間 13:00 (UTC+8)
+  workflow_dispatch:     # 支援手動立即執行測試
+
+permissions:
+  contents: write
+
+jobs:
+  update-and-notify:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+
+      - name: Run TAPMC updater
+        env:
+          LINE_CHANNEL_ACCESS_TOKEN: ${{ secrets.LINE_CHANNEL_ACCESS_TOKEN }}
+        run: python tapmc_daily_updater.py
+
+      - name: Commit updated Excel
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add 蔬菜品項清單_北農拍賣均價.xlsx
+          git diff --cached --quiet || git commit -m "chore: update TAPMC prices"
+          git push
