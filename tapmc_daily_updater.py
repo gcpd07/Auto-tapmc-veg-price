@@ -32,7 +32,7 @@ def fetch_tapmc_veg_prices(target_date: datetime.date) -> dict:
     resp_get = session.get(TARGET_URL, headers=headers, timeout=30)
     resp_get.raise_for_status()
     soup = BeautifulSoup(resp_get.text, "html.parser")
-        print("=== INPUT 欄位 ===")
+    print("=== INPUT 欄位 ===")
     for inp in soup.find_all("input"):
         if inp.get("name") and not inp.get("name").startswith("__"):
             print(inp.get("name"), "| type:", inp.get("type"), "| val:", inp.get("value"))
