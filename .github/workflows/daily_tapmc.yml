@@ -2,7 +2,7 @@ name: Daily TAPMC Veg Price Updater
 
 on:
   schedule:
-    - cron: '0 5 * * *' # 台灣時間 13:00 (UTC+8)
+    - cron: '55 1 * * *' # 台灣時間 09:55 (UTC+8)，預留約 1 分鐘抓資料與整理 Excel，10:00 前完成推播
   workflow_dispatch:     # 支援手動立即執行測試
 
 permissions:
