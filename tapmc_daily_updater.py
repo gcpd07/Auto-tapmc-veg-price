@@ -9,7 +9,7 @@ from openpyxl.utils import get_column_letter
 EXCEL_PATH = "蔬菜品項清單_北農拍賣均價.xlsx"
 TARGET_URL = "https://www.tapmc.com.tw/tapmc10/EU_search.aspx?Q=1"
 
-LINE_CHANNEL_ACCESS_TOKEN = os.environ.get("LINE_CHANNEL_ACCESS_TOKEN")
+LINE_CHANNEL_ACCESS_TOKEN = (os.environ.get("LINE_CHANNEL_ACCESS_TOKEN") or "").strip()
 EXCEL_DOWNLOAD_URL = os.environ.get(
     "EXCEL_DOWNLOAD_URL",
     "https://raw.githubusercontent.com/gcpd07/Auto-tapmc-veg-price/main/蔬菜品項清單_北農拍賣均價.xlsx",
