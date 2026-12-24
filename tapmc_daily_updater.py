@@ -1,0 +1,196 @@
+import os
+import datetime
+import requests
+from bs4 import BeautifulSoup
+import openpyxl
+from openpyxl.chart import LineChart, Reference
+from openpyxl.utils import get_column_letter
+
+EXCEL_PATH = "蔬菜品項清單_北農拍賣均價.xlsx"
+TARGET_URL = "https://www.tapmc.com.tw/tapmc10/EU_search.aspx?Q=1"
+
+LINE_CHANNEL_ACCESS_TOKEN = os.environ.get("LINE_CHANNEL_ACCESS_TOKEN")
+EXCEL_DOWNLOAD_URL = os.environ.get(
+    "EXCEL_DOWNLOAD_URL",
+    "https://raw.githubusercontent.com/gcpd07/Auto-tapmc-veg-price/main/蔬菜品項清單_北農拍賣均價.xlsx",
+)
+
+
+def get_roc_date_str(dt: datetime.date) -> str:
+    """轉換為北農網站使用的民國年格式 YYY/MM/DD"""
+    return f"{dt.year - 1911}/{dt.month:02d}/{dt.day:02d}"
+
+
+def fetch_tapmc_veg_prices(target_date: datetime.date) -> dict:
+    """向北農網站查詢當日蔬菜拍賣均價，休市或無資料回傳空 dict"""
+    roc_date = get_roc_date_str(target_date)
+    session = requests.Session()
+    headers = {
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"
+    }
+
+    resp_get = session.get(TARGET_URL, headers=headers, timeout=30)
+    resp_get.raise_for_status()
+    soup = BeautifulSoup(resp_get.text, "html.parser")
+
+    def get_val(name):
+        el = soup.find("input", {"name": name})
+        return el["value"] if el and el.has_attr("value") else ""
+
+    payload = {
+        "__VIEWSTATE": get_val("__VIEWSTATE"),
+        "__VIEWSTATEGENERATOR": get_val("__VIEWSTATEGENERATOR"),
+        "__EVENTVALIDATION": get_val("__EVENTVALIDATION"),
+        "ctl00$ContentPlaceHolder1$txtSDate": roc_date,
+        "ctl00$ContentPlaceHolder1$txtEDate": roc_date,
+        "ctl00$ContentPlaceHolder1$ddlType": "V",       # 蔬菜
+        "ctl00$ContentPlaceHolder1$ddlMarket": "",      # 全部市場
+        "ctl00$ContentPlaceHolder1$ddlUnit": "",        # 全部運銷單位
+        "ctl00$ContentPlaceHolder1$txtSupplyNo": "",    # 供應代號空白
+        "ctl00$ContentPlaceHolder1$txtProductNo": "",   # 品名代號空白
+        "ctl00$ContentPlaceHolder1$btnSearch": "查詢",
+    }
+
+    resp_post = session.post(TARGET_URL, data=payload, headers=headers, timeout=30)
+    resp_post.raise_for_status()
+    soup_res = BeautifulSoup(resp_post.text, "html.parser")
+
+    prices = {}
+    table = soup_res.find("table", {"id": lambda x: x and "GridView" in x})
+    if not table:
+        return prices
+
+    for tr in table.find_all("tr")[1:]:
+        tds = [td.get_text(strip=True) for td in tr.find_all("td")]
+        if len(tds) >= 4:
+            code = tds[0].strip()
+            avg_price_str = tds[3].replace(",", "").strip()
+            try:
+                prices[code] = float(avg_price_str)
+            except ValueError:
+                continue
+
+    return prices
+
+
+def update_excel(target_date: datetime.date, price_map: dict) -> int:
+    """將當日均價填入第一分頁右側新欄位，並動態更新第二分頁折線圖範圍"""
+    wb = openpyxl.load_workbook(EXCEL_PATH)
+    ws1 = wb["蔬菜品項及價格"]
+
+    date_str = target_date.strftime("%Y-%m-%d")
+    target_col = None
+    col = 9
+    while ws1.cell(2, col).value is not None:
+        cell_val = ws1.cell(2, col).value
+        cell_date_str = (
+            cell_val.strftime("%Y-%m-%d")
+            if isinstance(cell_val, datetime.datetime)
+            else str(cell_val)[:10]
+        )
+        if cell_date_str == date_str:
+            target_col = col
+            break
+        col += 1
+
+    if target_col is None:
+        target_col = col
+        cell = ws1.cell(2, target_col, value=target_date)
+        cell.number_format = "yyyy-mm-dd"
+
+    updated_count = 0
+    max_r = ws1.max_row
+    for r in range(3, max_r + 1):
+        code = ws1.cell(r, 4).value
+        if code and str(code).strip() in price_map:
+            ws1.cell(r, target_col, value=price_map[str(code).strip()])
+            updated_count += 1
+
+    # 重新統計目前有幾個實際日期欄位
+    date_cols = []
+    c = 9
+    while ws1.cell(2, c).value is not None:
+        date_cols.append(c)
+        c += 1
+
+    # 同步更新第二分頁「價格走勢圖」：有幾天就放幾列
+    ws2 = wb["價格走勢圖"]
+    for r in range(8, ws2.max_row + 1):
+        ws2.cell(r, 1).value = None
+        ws2.cell(r, 2).value = None
+
+    for idx, c_idx in enumerate(date_cols):
+        row_idx = 8 + idx
+        col_letter = get_column_letter(c_idx)
+        ws2[f"A{row_idx}"] = f"='蔬菜品項及價格'!{col_letter}$2"
+        ws2[f"A{row_idx}"].number_format = "yyyy-mm-dd"
+        ws2[f"B{row_idx}"] = (
+            f"=IFERROR(INDEX('蔬菜品項及價格'!{col_letter}$3:{col_letter}${max_r}, "
+            f"MATCH($B$3, $M$2:$M${max_r - 1}, 0)), NA())"
+        )
+
+    last_data_row = 7 + len(date_cols)
+
+    ws2._charts.clear()
+    chart = LineChart()
+    chart.title = "北農拍賣均價走勢圖"
+    chart.style = 10
+    chart.y_axis.title = "平均價 (元/公斤)"
+    chart.x_axis.title = "日期"
+    chart.y_axis.delete = False
+    chart.x_axis.delete = False
+    chart.width = 22
+    chart.height = 12
+
+    data = Reference(ws2, min_col=2, min_row=7, max_row=last_data_row)
+    cats = Reference(ws2, min_col=1, min_row=8, max_row=last_data_row)
+    chart.add_data(data, titles_from_data=True)
+    chart.set_categories(cats)
+    ws2.add_chart(chart, "D3")
+
+    wb.save(EXCEL_PATH)
+    return updated_count
+
+
+def push_to_all_followers(message_text: str):
+    """透過 LINE Messaging API Broadcast 群發給所有官方帳號好友"""
+    if not LINE_CHANNEL_ACCESS_TOKEN:
+        print("未設定 LINE_CHANNEL_ACCESS_TOKEN，跳過推播。")
+        return
+
+    url = "https://api.line.me/v2/bot/message/broadcast"
+    headers = {
+        "Content-Type": "application/json",
+        "Authorization": f"Bearer {LINE_CHANNEL_ACCESS_TOKEN}",
+    }
+    body = {
+        "messages": [{"type": "text", "text": message_text}],
+    }
+    resp = requests.post(url, headers=headers, json=body, timeout=15)
+    resp.raise_for_status()
+    print("LINE 官方帳號群發成功！")
+
+
+def main():
+    tw_now = datetime.datetime.utcnow() + datetime.timedelta(hours=8)
+    today = tw_now.date()
+    print(f"開始執行北農行情查詢：{today}")
+
+    price_map = fetch_tapmc_veg_prices(today)
+    if not price_map:
+        print("當日無拍賣資料（可能為休市日），略過更新與推播。")
+        return
+
+    updated_count = update_excel(today, price_map)
+    print(f"已更新 Excel：{updated_count} 筆品項")
+
+    msg = (
+        f"【北農拍賣均價每日更新】{today}\n"
+        f"已自動更新 {updated_count} 項蔬菜均價與「價格走勢圖」分頁。\n\n"
+        f"📥 下載最新 Excel：\n{EXCEL_DOWNLOAD_URL}"
+    )
+    push_to_all_followers(msg)
+
+
+if __name__ == "__main__":
+    main()
