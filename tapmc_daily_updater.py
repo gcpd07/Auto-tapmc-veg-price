@@ -5,6 +5,7 @@ from bs4 import BeautifulSoup
 import openpyxl
 from openpyxl.chart import LineChart, Reference
 from openpyxl.chart.label import DataLabelList
+from openpyxl.styles import Font, PatternFill, Alignment
 from openpyxl.utils import get_column_letter
 
 EXCEL_PATH = "蔬菜品項清單_北農拍賣均價.xlsx"
@@ -86,9 +87,17 @@ def fetch_tapmc_veg_prices(target_date: datetime.date) -> dict:
 
 
 def update_excel(target_date: datetime.date, price_map: dict) -> int:
-    """將當日均價填入第一分頁右側新欄位，並動態更新第二分頁折線圖"""
+    """將當日均價填入第一分頁右側新欄位（自動套用配色樣式），並動態更新第二分頁折線圖"""
     wb = openpyxl.load_workbook(EXCEL_PATH)
     ws1 = wb["蔬菜品項及價格"]
+
+    # 定義樣式：標題列（深藍灰底＋白字粗體）、日期列（淺藍灰底＋黑字粗體）
+    header_fill = PatternFill(start_color="1F4E78", end_color="1F4E78", fill_type="solid")
+    header_font = Font(name="微軟正黑體", size=12, bold=True, color="FFFFFF")
+    date_fill = PatternFill(start_color="D9E1F2", end_color="D9E1F2", fill_type="solid")
+    date_font = Font(name="微軟正黑體", size=12, bold=True, color="000000")
+    data_font = Font(name="微軟正黑體", size=12, color="000000")
+    center_align = Alignment(horizontal="center", vertical="center")
 
     date_str = target_date.strftime("%Y-%m-%d")
     target_col = None
@@ -107,15 +116,43 @@ def update_excel(target_date: datetime.date, price_map: dict) -> int:
 
     if target_col is None:
         target_col = col
-        cell = ws1.cell(2, target_col, value=target_date)
-        cell.number_format = "yyyy-mm-dd"
+        # 標題列第 1 列同步上色（若該欄未合併或為主儲存格）
+        h_cell = ws1.cell(1, target_col)
+        if h_cell.value is None:
+            h_cell.value = "北農拍賣均價" if target_col == 9 else None
+        h_cell.fill = header_fill
+        h_cell.font = header_font
+        h_cell.alignment = center_align
+
+        # 日期列第 2 列上色與格式設定
+        d_cell = ws1.cell(2, target_col, value=target_date)
+        d_cell.number_format = "mm/dd"
+        d_cell.font = date_font
+        d_cell.fill = date_fill
+        d_cell.alignment = center_align
+    else:
+        # 若為既有日期欄位，也確保樣式一致
+        d_cell = ws1.cell(2, target_col)
+        d_cell.number_format = "mm/dd"
+        d_cell.font = date_font
+        d_cell.fill = date_fill
+        d_cell.alignment = center_align
+
+    # 確保 I1 到目前最新日期欄位的第 1 列都維持深藍灰底白字
+    for c_idx in range(9, target_col + 1):
+        hc = ws1.cell(1, c_idx)
+        hc.fill = header_fill
+        hc.font = header_font
+        hc.alignment = center_align
 
     updated_count = 0
     max_r = ws1.max_row
     for r in range(3, max_r + 1):
         code = ws1.cell(r, 4).value
         if code and str(code).strip() in price_map:
-            ws1.cell(r, target_col, value=price_map[str(code).strip()])
+            cell = ws1.cell(r, target_col, value=price_map[str(code).strip()])
+            cell.font = data_font
+            cell.alignment = Alignment(horizontal="right", vertical="center")
             updated_count += 1
 
     # 重新統計目前有幾個實際日期欄位
