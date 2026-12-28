@@ -3,6 +3,7 @@ import datetime
 import requests
 from bs4 import BeautifulSoup
 import openpyxl
+from openpyxl.cell.cell import MergedCell
 from openpyxl.chart import LineChart, Reference
 from openpyxl.chart.label import DataLabelList
 from openpyxl.styles import Font, PatternFill, Alignment
@@ -116,13 +117,14 @@ def update_excel(target_date: datetime.date, price_map: dict) -> int:
 
     if target_col is None:
         target_col = col
-        # 標題列第 1 列同步上色（若該欄未合併或為主儲存格）
+        # 標題列第 1 列：若不是合併儲存格才寫入 value，避免 MergedCell 唯讀錯誤
         h_cell = ws1.cell(1, target_col)
-        if h_cell.value is None:
-            h_cell.value = "北農拍賣均價" if target_col == 9 else None
-        h_cell.fill = header_fill
-        h_cell.font = header_font
-        h_cell.alignment = center_align
+        if not isinstance(h_cell, MergedCell):
+            if h_cell.value is None and target_col == 9:
+                h_cell.value = "北農拍賣均價"
+            h_cell.fill = header_fill
+            h_cell.font = header_font
+            h_cell.alignment = center_align
 
         # 日期列第 2 列上色與格式設定
         d_cell = ws1.cell(2, target_col, value=target_date)
@@ -131,19 +133,19 @@ def update_excel(target_date: datetime.date, price_map: dict) -> int:
         d_cell.fill = date_fill
         d_cell.alignment = center_align
     else:
-        # 若為既有日期欄位，也確保樣式一致
         d_cell = ws1.cell(2, target_col)
         d_cell.number_format = "mm/dd"
         d_cell.font = date_font
         d_cell.fill = date_fill
         d_cell.alignment = center_align
 
-    # 確保 I1 到目前最新日期欄位的第 1 列都維持深藍灰底白字
+    # 確保 I1 到目前最新日期欄位的第 1 列維持深藍灰底白字
     for c_idx in range(9, target_col + 1):
         hc = ws1.cell(1, c_idx)
-        hc.fill = header_fill
-        hc.font = header_font
-        hc.alignment = center_align
+        if not isinstance(hc, MergedCell):
+            hc.fill = header_fill
+            hc.font = header_font
+            hc.alignment = center_align
 
     updated_count = 0
     max_r = ws1.max_row
