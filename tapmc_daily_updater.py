@@ -1,4 +1,5 @@
 import os
+import time
 import datetime
 import requests
 from bs4 import BeautifulSoup
@@ -21,70 +22,88 @@ EXCEL_DOWNLOAD_URL = os.environ.get(
 )
 
 
-def fetch_tapmc_veg_prices(target_date: datetime.date) -> dict:
-    """向北農網站查詢當日蔬菜拍賣均價，休市或無資料回傳空 dict"""
+def fetch_tapmc_veg_prices(target_date: datetime.date, max_retries: int = 4) -> dict:
+    """向北農網站查詢當日蔬菜拍賣均價（含自動重試機制），休市或無資料回傳空 dict"""
     roc_year = str(target_date.year - 1911)
     month = f"{target_date.month:02d}"
     day = f"{target_date.day:02d}"
 
-    session = requests.Session()
     headers = {
-        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"
+        "User-Agent": (
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+            "AppleWebKit/537.36 (KHTML, like Gecko) "
+            "Chrome/120.0.0.0 Safari/537.36"
+        )
     }
 
-    resp_get = session.get(TARGET_URL, headers=headers, timeout=30)
-    resp_get.raise_for_status()
-    soup = BeautifulSoup(resp_get.text, "html.parser")
+    last_error = None
+    for attempt in range(1, max_retries + 1):
+        try:
+            session = requests.Session()
+            print(f"第 {attempt}/{max_retries} 次連線北農網站...")
+            resp_get = session.get(TARGET_URL, headers=headers, timeout=45)
+            resp_get.raise_for_status()
+            soup = BeautifulSoup(resp_get.text, "html.parser")
 
-    def get_val(name):
-        el = soup.find("input", {"name": name})
-        return el["value"] if el and el.has_attr("value") else ""
+            def get_val(name):
+                el = soup.find("input", {"name": name})
+                return el["value"] if el and el.has_attr("value") else ""
 
-    payload = {
-        "__VIEWSTATE": get_val("__VIEWSTATE"),
-        "__VIEWSTATEGENERATOR": get_val("__VIEWSTATEGENERATOR"),
-        "__EVENTVALIDATION": get_val("__EVENTVALIDATION"),
-        "ddl_year_s": roc_year,
-        "ddl_mon_s": month,
-        "ddl_day_s": day,
-        "ddl_year_e": roc_year,
-        "ddl_mon_e": month,
-        "ddl_day_e": day,
-        "ddl_goods_code": "V",   # 蔬菜
-        "ddl_market": "%",       # 全部市場
-        "ddl_unit": "%",         # 全部運銷單位
-        "txt_supply_no": "",     # 供應代號空白
-        "txt_goods_no": "",      # 品名代號空白
-        "btn_submit": "查詢",
-    }
+            payload = {
+                "__VIEWSTATE": get_val("__VIEWSTATE"),
+                "__VIEWSTATEGENERATOR": get_val("__VIEWSTATEGENERATOR"),
+                "__EVENTVALIDATION": get_val("__EVENTVALIDATION"),
+                "ddl_year_s": roc_year,
+                "ddl_mon_s": month,
+                "ddl_day_s": day,
+                "ddl_year_e": roc_year,
+                "ddl_mon_e": month,
+                "ddl_day_e": day,
+                "ddl_goods_code": "V",   # 蔬菜
+                "ddl_market": "%",       # 全部市場
+                "ddl_unit": "%",         # 全部運銷單位
+                "txt_supply_no": "",     # 供應代號空白
+                "txt_goods_no": "",      # 品名代號空白
+                "btn_submit": "查詢",
+            }
 
-    resp_post = session.post(TARGET_URL, data=payload, headers=headers, timeout=30)
-    resp_post.raise_for_status()
-    soup_res = BeautifulSoup(resp_post.text, "html.parser")
+            resp_post = session.post(TARGET_URL, data=payload, headers=headers, timeout=45)
+            resp_post.raise_for_status()
+            soup_res = BeautifulSoup(resp_post.text, "html.parser")
 
-    prices = {}
-    target_table = None
-    for table in soup_res.find_all("table"):
-        text = table.get_text()
-        if "品名代號" in text and "平均價" in text:
-            target_table = table
-            break
+            prices = {}
+            target_table = None
+            for table in soup_res.find_all("table"):
+                text = table.get_text()
+                if "品名代號" in text and "平均價" in text:
+                    target_table = table
+                    break
 
-    if not target_table:
-        print("找不到查詢結果表格，可能當日休市或無資料。")
-        return prices
+            if not target_table:
+                print("找不到查詢結果表格，可能當日休市或無資料。")
+                return prices
 
-    for tr in target_table.find_all("tr")[1:]:
-        tds = [td.get_text(strip=True) for td in tr.find_all("td")]
-        if len(tds) >= 4:
-            code = tds[0].strip()
-            avg_price_str = tds[3].replace(",", "").strip()
-            try:
-                prices[code] = float(avg_price_str)
-            except ValueError:
-                continue
+            for tr in target_table.find_all("tr")[1:]:
+                tds = [td.get_text(strip=True) for td in tr.find_all("td")]
+                if len(tds) >= 4:
+                    code = tds[0].strip()
+                    avg_price_str = tds[3].replace(",", "").strip()
+                    try:
+                        prices[code] = float(avg_price_str)
+                    except ValueError:
+                        continue
 
-    return prices
+            return prices
+
+        except (requests.exceptions.Timeout, requests.exceptions.ConnectionError) as e:
+            last_error = e
+            print(f"連線逾時或失敗（第 {attempt} 次）：{e}")
+            if attempt < max_retries:
+                wait_sec = attempt * 10
+                print(f"等待 {wait_sec} 秒後重試...")
+                time.sleep(wait_sec)
+
+    raise RuntimeError(f"連續 {max_retries} 次連線北農網站皆失敗：{last_error}")
 
 
 def update_excel(target_date: datetime.date, price_map: dict) -> int:
@@ -92,7 +111,6 @@ def update_excel(target_date: datetime.date, price_map: dict) -> int:
     wb = openpyxl.load_workbook(EXCEL_PATH)
     ws1 = wb["蔬菜品項及價格"]
 
-    # 定義樣式：標題列（深藍灰底＋白字粗體）、日期列（淺藍灰底＋黑字粗體）
     header_fill = PatternFill(start_color="1F4E78", end_color="1F4E78", fill_type="solid")
     header_font = Font(name="微軟正黑體", size=12, bold=True, color="FFFFFF")
     date_fill = PatternFill(start_color="D9E1F2", end_color="D9E1F2", fill_type="solid")
@@ -117,7 +135,6 @@ def update_excel(target_date: datetime.date, price_map: dict) -> int:
 
     if target_col is None:
         target_col = col
-        # 標題列第 1 列：若不是合併儲存格才寫入 value，避免 MergedCell 唯讀錯誤
         h_cell = ws1.cell(1, target_col)
         if not isinstance(h_cell, MergedCell):
             if h_cell.value is None and target_col == 9:
@@ -126,7 +143,6 @@ def update_excel(target_date: datetime.date, price_map: dict) -> int:
             h_cell.font = header_font
             h_cell.alignment = center_align
 
-        # 日期列第 2 列上色與格式設定
         d_cell = ws1.cell(2, target_col, value=target_date)
         d_cell.number_format = "mm/dd"
         d_cell.font = date_font
@@ -139,7 +155,6 @@ def update_excel(target_date: datetime.date, price_map: dict) -> int:
         d_cell.fill = date_fill
         d_cell.alignment = center_align
 
-    # 確保 I1 到目前最新日期欄位的第 1 列維持深藍灰底白字
     for c_idx in range(9, target_col + 1):
         hc = ws1.cell(1, c_idx)
         if not isinstance(hc, MergedCell):
@@ -157,14 +172,12 @@ def update_excel(target_date: datetime.date, price_map: dict) -> int:
             cell.alignment = Alignment(horizontal="right", vertical="center")
             updated_count += 1
 
-    # 重新統計目前有幾個實際日期欄位
     date_cols = []
     c = 9
     while ws1.cell(2, c).value is not None:
         date_cols.append(c)
         c += 1
 
-    # 同步更新第二分頁「價格走勢圖」：有幾天就放幾列
     ws2 = wb["價格走勢圖"]
     for r in range(8, ws2.max_row + 1):
         ws2.cell(r, 1).value = None
@@ -182,7 +195,6 @@ def update_excel(target_date: datetime.date, price_map: dict) -> int:
 
     last_data_row = 7 + len(date_cols)
 
-    # 重建折線圖（無標題、無日期軸標籤、無右側圖例、單色趨勢線＋每點金額）
     ws2._charts.clear()
     chart = LineChart()
     chart.title = None
